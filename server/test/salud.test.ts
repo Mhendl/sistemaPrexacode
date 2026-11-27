@@ -57,10 +57,16 @@ describe("control diario de producción", () => {
     await app.db.update(prospeccionConfig).set({ activa: true, ultimoError: null }).where(eq(prospeccionConfig.id, 1));
     const [c] = await app.db.insert(prospeccionCampanas).values({ nombre: "PyMEs", producto: "gestion", pasos: [{ dias: 0, asunto: "Hola", cuerpo: "Hola" }] }).returning();
     await app.db.insert(prospectos).values({ campanaId: c!.id, email: "alguien@pyme.com", token: "tok-salud-1", proximoEnvio: new Date("2026-10-28T12:00:00Z") });
-    expect(await ques()).toEqual(["La casilla sistema@prexacode.com no mandó ningún email hoy"]);
+    expect(await ques()).toEqual(["La casilla sistema@prexacode.com no mandó ningún email hoy", "A la campaña «PyMEs» le quedan solo 1 contactos nuevos"]);
     // (un sábado no es problema)
     expect(await revisarSalud(app, { carpetaCopias: copias, ahora: new Date("2026-10-31T18:00:00Z"), espacioLibre }).then((r) => r.map((p) => p.que))).not.toContain("La casilla sistema@prexacode.com no mandó ningún email hoy");
     await app.db.update(prospectos).set({ estado: "Terminado" });
+    // Se le acabaron los contactos: hay que buscar más
+    expect(await ques()).toEqual(["A la campaña «PyMEs» no le quedan contactos nuevos"]);
+    // Con contactos de sobra no avisa nada
+    await app.db.insert(prospectos).values(Array.from({ length: 40 }, (_, i) => ({ campanaId: c!.id, email: `nuevo${i}@pyme.com`, token: `tok-salud-n${i}`, proximoEnvio: new Date("2026-11-30T12:00:00Z") })));
+    expect(await ques()).toEqual([]);
+    await app.db.update(prospeccionCampanas).set({ activa: false });
 
     // El certificado de ARCA de la facturación de la plataforma
     const { empresa } = await registrarEmpresa(app);

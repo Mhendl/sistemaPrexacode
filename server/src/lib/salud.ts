@@ -33,6 +33,8 @@ export interface Problema {
 }
 
 const HORAS = 3600_000;
+/** Menos de esto sin escribir es uno o dos días de envío: hay que buscar más */
+const POCOS_CONTACTOS = 40;
 
 /** Revisa todo y devuelve lo que anda mal (vacío: todo bien) */
 export async function revisarSalud(app: FastifyInstance, opciones: Opciones = {}): Promise<Problema[]> {
@@ -69,6 +71,18 @@ export async function revisarSalud(app: FastifyInstance, opciones: Opciones = {}
     const r = await rebotesSemana(app, c, ahora);
     if (r.proporcion > REBOTE_MAXIMO) {
       problemas.push({ que: `Rebotan muchos emails de ${c.remitenteEmail}`, detalle: `${r.rebotes} de ${r.primeros} en la última semana (${Math.round(r.proporcion * 100)} %). El envío deja de subir hasta que baje: conviene revisar la lista de la que vienen.` });
+    }
+  }
+
+  // 2 ter) Una campaña activa a la que se le acaban los contactos nuevos: sin una búsqueda, en un par de días deja de mandar
+  const campanas = await app.db.select({ id: prospeccionCampanas.id, nombre: prospeccionCampanas.nombre }).from(prospeccionCampanas).where(eq(prospeccionCampanas.activa, true));
+  for (const camp of campanas) {
+    const [{ nuevos }] = await app.db.select({ nuevos: count() }).from(prospectos).where(and(eq(prospectos.campanaId, camp.id), eq(prospectos.estado, "Pendiente")));
+    if (Number(nuevos) < POCOS_CONTACTOS) {
+      problemas.push({
+        que: Number(nuevos) === 0 ? `A la campaña «${camp.nombre}» no le quedan contactos nuevos` : `A la campaña «${camp.nombre}» le quedan solo ${nuevos} contactos nuevos`,
+        detalle: "Cuando termine con los recordatorios deja de mandar. Hay que hacer una búsqueda de contactos nuevos (otro rubro u otras zonas).",
+      });
     }
   }
 
