@@ -1,8 +1,10 @@
 import { promises as dns } from "node:dns";
 import type { FastifyInstance } from "fastify";
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
-import { empresas, interesados, prospeccionBusquedas, prospeccionCampanas, prospectos, usuarios } from "../db/schema.js";
+import { adminsPlataforma, empresas, interesados, prospeccionBusquedas, prospeccionCampanas, prospectos, usuarios } from "../db/schema.js";
+import { enviarDePlataforma } from "./email/plataforma.js";
 import { nuevoToken } from "./prospeccion.js";
+import { ahoraAr } from "./turnos.js";
 
 /**
  * Buscador de contactos: busca negocios con la API oficial de Google Places (nombre, teléfono, web)
@@ -363,4 +365,102 @@ export async function buscarDesdeConsola(app: FastifyInstance, d: { campana: str
   await ejecutarBusqueda(app, b!.id);
   const [r] = await app.db.select().from(prospeccionBusquedas).where(eq(prospeccionBusquedas.id, b!.id));
   return { ...r!, campana: c.nombre };
+}
+
+// ---------------------------------------------------------------- búsqueda automática
+
+/** Tope diario puesto en Google Cloud (SearchTextRequest per day) */
+export const PEDIDOS_POR_DIA = 60;
+/** Lo más que gasta una búsqueda: cada combinación trae hasta 3 páginas */
+const PEDIDOS_POR_BUSQUEDA = MAX_CONSULTAS * PAGINAS_POR_CONSULTA;
+/** Con menos contactos sin escribir que esto, la campaña busca más sola */
+export const MINIMO_POR_ESCRIBIR = 40;
+
+export type BusquedaAuto = { activa: boolean; rubros: string[]; zonas: string[] };
+
+const claveDe = (t: string) => t.trim().toLowerCase().replace(/\s+/g, " ");
+
+/** Las próximas combinaciones rubro × zona que todavía no se buscaron en la campaña (zona por zona, en el orden cargado) */
+export function proximasConsultas(auto: Pick<BusquedaAuto, "rubros" | "zonas">, hechas: string[], cuantas = MAX_CONSULTAS) {
+  const ya = new Set(hechas.map(claveDe));
+  const limpiar = (xs: string[]) => {
+    const unicos = new Map<string, string>();
+    for (const x of xs) if (claveDe(x) && !unicos.has(claveDe(x))) unicos.set(claveDe(x), x.trim());
+    return [...unicos.values()];
+  };
+  const faltan: string[] = [];
+  for (const zona of limpiar(auto.zonas)) for (const rubro of limpiar(auto.rubros)) {
+    const c = `${rubro} en ${zona}`;
+    if (!ya.has(claveDe(c))) faltan.push(c);
+  }
+  return { proximas: faltan.slice(0, cuantas), quedan: faltan.length };
+}
+
+/** Todas las consultas que ya se hicieron, por campaña */
+export async function consultasHechas(app: FastifyInstance) {
+  const filas = await app.db.select({ campanaId: prospeccionBusquedas.campanaId, consultas: prospeccionBusquedas.consultas }).from(prospeccionBusquedas);
+  const por = new Map<string, string[]>();
+  for (const f of filas) por.set(f.campanaId, [...(por.get(f.campanaId) ?? []), ...f.consultas]);
+  return por;
+}
+
+/** El día de Google arranca a la medianoche del Pacífico (08:00 UTC): desde ahí se cuentan los pedidos del día */
+function inicioDiaGoogle(ahora: Date) {
+  const d = new Date(Date.UTC(ahora.getUTCFullYear(), ahora.getUTCMonth(), ahora.getUTCDate(), 8));
+  return d > ahora ? new Date(d.getTime() - 24 * 3600_000) : d;
+}
+
+/**
+ * Corre con las tareas de cada hora: a cada campaña activa con búsqueda automática a la que le quedan pocos contactos sin escribir
+ * le busca las próximas combinaciones (una búsqueda por campaña por día, sin pasar los topes de Google) y les avisa a los administradores.
+ */
+export async function busquedaAutomatica(app: FastifyInstance, ahora = new Date()) {
+  if (!app.rastreador.disponible) return [];
+  const hora = Number(ahoraAr(ahora.getTime()).slice(11, 13));
+  if (hora < 6 || hora >= 21) return [];
+  if ((await ultimasBusquedas(app)).some((x) => x.b.estado === "En curso")) return [];
+  const desde = inicioDiaGoogle(ahora);
+  const deHoy = await app.db.select({ campanaId: prospeccionBusquedas.campanaId, pedidos: prospeccionBusquedas.pedidos }).from(prospeccionBusquedas).where(gte(prospeccionBusquedas.createdAt, desde));
+  let pedidosHoy = deHoy.reduce((a, b) => a + b.pedidos, 0);
+  let delMes = await pedidosDelMes(app, ahora);
+  const campanas = await app.db.select().from(prospeccionCampanas).where(eq(prospeccionCampanas.activa, true));
+  const porEscribir = await app.db
+    .select({ id: prospectos.campanaId, n: sql<number>`count(*)::int` })
+    .from(prospectos)
+    .where(eq(prospectos.estado, "Pendiente"))
+    .groupBy(prospectos.campanaId);
+  const hechas = await consultasHechas(app);
+  const cuantos = (id: string) => Number(porEscribir.find((x) => x.id === id)?.n ?? 0);
+  const hechos: { campana: string; consultas: string[]; estado: string; nuevos: number; conEmail: number; lugares: number; error: string | null; quedan: number }[] = [];
+  // Primero la que tiene menos por escribir
+  for (const c of campanas.sort((a, b) => cuantos(a.id) - cuantos(b.id))) {
+    if (!c.busquedaAuto?.activa || cuantos(c.id) >= MINIMO_POR_ESCRIBIR) continue;
+    if (deHoy.some((b) => b.campanaId === c.id)) continue;
+    if (pedidosHoy + PEDIDOS_POR_BUSQUEDA > PEDIDOS_POR_DIA || delMes + PEDIDOS_POR_BUSQUEDA > PEDIDOS_POR_MES) break;
+    const { proximas, quedan } = proximasConsultas(c.busquedaAuto, hechas.get(c.id) ?? []);
+    if (!proximas.length) continue;
+    const [b] = await app.db.insert(prospeccionBusquedas).values({ campanaId: c.id, consultas: proximas, createdAt: ahora }).returning();
+    await ejecutarBusqueda(app, b!.id);
+    const [r] = await app.db.select().from(prospeccionBusquedas).where(eq(prospeccionBusquedas.id, b!.id));
+    pedidosHoy += r!.pedidos;
+    delMes += r!.pedidos;
+    hechos.push({ campana: c.nombre, consultas: proximas, estado: r!.estado, nuevos: r!.nuevos, conEmail: r!.conEmail, lugares: r!.lugares, error: r!.error, quedan: quedan - proximas.length });
+  }
+  if (hechos.length) {
+    const admins = await app.db.select({ email: adminsPlataforma.email }).from(adminsPlataforma).where(eq(adminsPlataforma.activo, true));
+    const total = hechos.reduce((a, h) => a + h.nuevos, 0);
+    for (const a of admins) {
+      await enviarDePlataforma(app, {
+        para: a.email,
+        asunto: `Prospección: ${total === 1 ? "1 contacto nuevo" : `${total} contactos nuevos`} (búsqueda automática)`,
+        saludo: "Hola",
+        parrafos: hechos.flatMap((h) => [
+          `«${h.campana}»: ${h.nuevos} nuevos (${h.lugares} negocios, ${h.conEmail} con email). Buscó: ${h.consultas.join(" · ")}.${h.error ? ` Se cortó: ${h.error}` : ""}`,
+          h.quedan > 0 ? `Quedan ${h.quedan} combinaciones de rubro y zona para las próximas búsquedas.` : "Ya se buscaron todas las combinaciones de rubro y zona: cargá zonas o rubros nuevos en el panel → Prospección → Búsqueda automática.",
+        ]),
+        boton: { texto: "Ver la prospección", url: `${app.urlDe("gestion")}/admin/prospeccion` },
+      });
+    }
+  }
+  return hechos;
 }

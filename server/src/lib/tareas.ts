@@ -4,6 +4,7 @@
  *  - recordatorios de facturas por vencer y vencidas a los clientes (si la empresa lo activó)
  * Cada aviso se manda una sola vez: queda anotado en avisos_enviados.
  */
+import { busquedaAutomatica } from "./buscador.js";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { avisosEnviados, clientes, configEmail, empresas, roles, usuarios } from "../db/schema.js";
@@ -127,6 +128,9 @@ export async function tareasAutomaticas(app: FastifyInstance) {
   const turnos = await recordatoriosDeTurnos(app);
   const acompanamiento = await emailsDePrueba(app);
   if (avisos || recordatorios || turnos || acompanamiento) app.log.info({ avisos, recordatorios, turnos, acompanamiento }, "Tareas automáticas: emails enviados");
+  // Contactos nuevos para las campañas que se están quedando sin
+  const busquedas = await busquedaAutomatica(app).catch((e) => (app.log.error(e, "Falló la búsqueda automática de contactos"), []));
+  if (busquedas.length) app.log.info({ busquedas }, "Búsqueda automática de contactos");
   const problemas = await controlDiario(app, { carpetaCopias: process.env.CARPETA_COPIAS ?? "/backups" });
   if (problemas?.length) app.log.warn({ problemas }, "Control diario: hay cosas para revisar");
 }

@@ -330,6 +330,13 @@
       "when": 1794411341611,
       "tag": "0046_chat_de_las_paginas",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796139992775,
+      "tag": "0047_busqueda_automatica",
+      "breakpoints": true
     }
   ]
 }

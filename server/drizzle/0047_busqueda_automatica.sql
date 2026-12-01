@@ -1,0 +1,1 @@
+ALTER TABLE "prospeccion_campanas" ADD COLUMN "busqueda_auto" jsonb;

@@ -12,6 +12,7 @@ import { adminsPlataforma, configArca, plataformaConfig, prospeccionCampanas, pr
 import { SinServidorPlataforma } from "./email/cartero.js";
 import { enviarDePlataforma } from "./email/plataforma.js";
 import { configPlataforma } from "./facturacionPropia.js";
+import { consultasHechas, MINIMO_POR_ESCRIBIR, proximasConsultas } from "./buscador.js";
 import { REBOTE_MAXIMO, rebotesSemana } from "./prospeccion.js";
 import { ahoraAr } from "./turnos.js";
 
@@ -33,8 +34,6 @@ export interface Problema {
 }
 
 const HORAS = 3600_000;
-/** Menos de esto sin escribir es uno o dos días de envío: hay que buscar más */
-const POCOS_CONTACTOS = 40;
 
 /** Revisa todo y devuelve lo que anda mal (vacío: todo bien) */
 export async function revisarSalud(app: FastifyInstance, opciones: Opciones = {}): Promise<Problema[]> {
@@ -75,15 +74,20 @@ export async function revisarSalud(app: FastifyInstance, opciones: Opciones = {}
   }
 
   // 2 ter) Una campaña activa a la que se le acaban los contactos nuevos: sin una búsqueda, en un par de días deja de mandar
-  const campanas = await app.db.select({ id: prospeccionCampanas.id, nombre: prospeccionCampanas.nombre }).from(prospeccionCampanas).where(eq(prospeccionCampanas.activa, true));
+  // (si tiene la búsqueda automática con combinaciones por buscar, se arregla sola: solo avisa cuando se le acabaron)
+  const campanas = await app.db.select({ id: prospeccionCampanas.id, nombre: prospeccionCampanas.nombre, auto: prospeccionCampanas.busquedaAuto }).from(prospeccionCampanas).where(eq(prospeccionCampanas.activa, true));
+  const hechas = await consultasHechas(app);
   for (const camp of campanas) {
     const [{ nuevos }] = await app.db.select({ nuevos: count() }).from(prospectos).where(and(eq(prospectos.campanaId, camp.id), eq(prospectos.estado, "Pendiente")));
-    if (Number(nuevos) < POCOS_CONTACTOS) {
-      problemas.push({
-        que: Number(nuevos) === 0 ? `A la campaña «${camp.nombre}» no le quedan contactos nuevos` : `A la campaña «${camp.nombre}» le quedan solo ${nuevos} contactos nuevos`,
-        detalle: "Cuando termine con los recordatorios deja de mandar. Hay que hacer una búsqueda de contactos nuevos (otro rubro u otras zonas).",
-      });
-    }
+    if (Number(nuevos) >= MINIMO_POR_ESCRIBIR) continue;
+    const automatica = !!camp.auto?.activa;
+    if (automatica && proximasConsultas(camp.auto!, hechas.get(camp.id) ?? []).quedan > 0) continue;
+    problemas.push({
+      que: Number(nuevos) === 0 ? `A la campaña «${camp.nombre}» no le quedan contactos nuevos` : `A la campaña «${camp.nombre}» le quedan solo ${nuevos} contactos nuevos`,
+      detalle: automatica
+        ? "La búsqueda automática ya buscó todas sus combinaciones de rubro y zona: cargá zonas o rubros nuevos en el panel → Prospección → Búsqueda automática."
+        : "Cuando termine con los recordatorios deja de mandar. Activá la búsqueda automática en el panel → Prospección, o hacé una búsqueda de contactos nuevos.",
+    });
   }
 
   // 3) El certificado de ARCA con el que se facturan las suscripciones

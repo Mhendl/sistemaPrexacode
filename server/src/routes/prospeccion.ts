@@ -6,7 +6,7 @@ import { requirePlataforma } from "../lib/auth.js";
 import { badRequest, conflict, notFound, parse } from "../lib/errors.js";
 import { configProspeccion, enviarProspeccion, nuevoToken, PLANTILLAS, registrarVisita, topeDeHoy, variante, type ProductoCasilla } from "../lib/prospeccion.js";
 import { ahoraAr } from "../lib/turnos.js";
-import { ejecutarBusqueda, MAX_CONSULTAS, PEDIDOS_POR_MES, pedidosDelMes, ultimasBusquedas } from "../lib/buscador.js";
+import { consultasHechas, ejecutarBusqueda, MAX_CONSULTAS, MINIMO_POR_ESCRIBIR, PEDIDOS_POR_MES, pedidosDelMes, proximasConsultas, ultimasBusquedas } from "../lib/buscador.js";
 
 const idSchema = z.object({ id: z.string().uuid("Id inválido") });
 const texto = (max: number) =>
@@ -168,7 +168,10 @@ export const prospeccionAdminRoutes: FastifyPluginAsync = async (app) => {
       .innerJoin(prospeccionEnvios, and(eq(prospeccionEnvios.prospectoId, prospectos.id), eq(prospeccionEnvios.paso, 0), eq(prospeccionEnvios.estado, "Enviado"), sql`${prospeccionEnvios.asunto} not like 'Re: %'`))
       .innerJoin(prospeccionCampanas, eq(prospeccionCampanas.id, prospectos.campanaId))
       .where(sql`${prospeccionEnvios.enviadoEn} >= coalesce(${prospeccionCampanas.asuntosDesde}, 'infinity'::timestamptz)`);
+    const hechas = await consultasHechas(app);
     return lista.map((c) => {
+      // Búsqueda automática: cuántas combinaciones rubro × zona faltan buscar y cuáles son las próximas
+      const auto = c.busquedaAuto ? { ...c.busquedaAuto, ...proximasConsultas(c.busquedaAuto, hechas.get(c.id) ?? []), minimo: MINIMO_POR_ESCRIBIR } : null;
       const de = (e: string) => Number(conteos.find((x) => x.id === c.id && x.estado === e)?.n ?? 0);
       const total = conteos.filter((x) => x.id === c.id).reduce((a, x) => a + Number(x.n), 0);
       const visitaron = Number(visitas.find((x) => x.id === c.id)?.n ?? 0);
@@ -184,7 +187,7 @@ export const prospeccionAdminRoutes: FastifyPluginAsync = async (app) => {
               return { asunto, enviados: suyos.length, visitaron: suyos.filter((p) => p.visitas > 0).length, registrados: suyos.filter((p) => p.registradoEn).length };
             })
           : [];
-      return { ...c, asuntos, total, contactados: n(contactados), porMandar: sinEmail, enviadosHoy: n(deHoy), visitaron, registrados: de("Registrado"), pendientes: de("Pendiente") + de("En curso"), respondieron: de("Respondió"), bajas: de("Baja"), rebotes: de("Rebotó"), terminados: de("Terminado"), emailsEnviados: Number(enviados.find((x) => x.id === c.id)?.n ?? 0) };
+      return { ...c, busquedaAuto: auto, asuntos, total, contactados: n(contactados), porMandar: sinEmail, enviadosHoy: n(deHoy), visitaron, registrados: de("Registrado"), pendientes: de("Pendiente") + de("En curso"), respondieron: de("Respondió"), bajas: de("Baja"), rebotes: de("Rebotó"), terminados: de("Terminado"), emailsEnviados: Number(enviados.find((x) => x.id === c.id)?.n ?? 0) };
     });
   });
 
@@ -285,6 +288,17 @@ export const prospeccionAdminRoutes: FastifyPluginAsync = async (app) => {
     // Corre en segundo plano: el panel muestra el avance
     void ejecutarBusqueda(app, b!.id).catch((e) => app.log.error(e, "búsqueda de contactos"));
     return reply.code(202).send(b);
+  });
+
+  /** Búsqueda automática: rubros y zonas (uno por renglón); cuando quedan pocos por escribir, el servidor busca solo los que faltan */
+  app.put("/campanas/:id/busqueda-auto", async (req) => {
+    const { id } = parse(idSchema, req.params);
+    const lista = (max: number) => z.array(z.string().trim().max(80)).max(max).transform((xs) => [...new Set(xs.filter(Boolean))]);
+    const d = parse(z.object({ activa: z.boolean(), rubros: lista(30), zonas: lista(200) }), req.body);
+    if (d.activa && (!d.rubros.length || !d.zonas.length)) throw badRequest("Cargá al menos un rubro y una zona");
+    const [c] = await app.db.update(prospeccionCampanas).set({ busquedaAuto: d }).where(eq(prospeccionCampanas.id, id)).returning({ id: prospeccionCampanas.id });
+    if (!c) throw notFound("Campaña no encontrada");
+    return proximasConsultas(d, (await consultasHechas(app)).get(id) ?? []);
   });
 
   // ---------------------------------------------------------------- prospectos

@@ -1683,6 +1683,8 @@ export const prospeccionCampanas = pgTable("prospeccion_campanas", {
   pasos: jsonb("pasos").$type<{ dias: number; asunto: string; cuerpo: string }[]>().notNull(),
   /** Desde cuándo el primer email tiene sus asuntos actuales (para comparar cuál trae más visitas) */
   asuntosDesde: timestamp("asuntos_desde", { withTimezone: true }),
+  /** Búsqueda automática de contactos: cuando quedan pocos por escribir, el servidor busca solo las combinaciones rubro × zona que faltan */
+  busquedaAuto: jsonb("busqueda_auto").$type<{ activa: boolean; rubros: string[]; zonas: string[] }>(),
   activa: boolean("activa").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

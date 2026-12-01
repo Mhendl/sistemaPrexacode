@@ -92,3 +92,29 @@ test("buscar contactos: rubros por zonas, avanza en el panel y lo encontrado ent
   await campana.getByRole("button", { name: "Ver contactos" }).click();
   await expect(campana.getByText(`Consultorio Sonrisa ${zona}`)).toBeVisible();
 });
+
+test("búsqueda automática: se cargan rubros y zonas, y la campaña muestra qué va a buscar sola", async ({ page }) => {
+  await entrarAlPanel(page);
+  await page.getByRole("link", { name: "Prospección" }).click();
+  const nombre = `Consultorios automáticos ${Date.now()}`;
+  await page.getByRole("button", { name: "Nueva campaña" }).click();
+  await page.getByLabel("Nombre (para vos)").fill(nombre);
+  await page.getByRole("button", { name: "Guardar", exact: true }).click();
+  const campana = page.getByTestId("campana-prospeccion").filter({ hasText: nombre });
+  await expect(campana.getByTestId("estado-automatica")).toContainText("Búsqueda automática apagada");
+
+  await campana.getByRole("button", { name: "Búsqueda automática" }).click();
+  await page.getByLabel("Rubros (uno por renglón)").fill("dentista\nortodoncia");
+  await page.getByLabel("Zonas, en orden (una por renglón)").fill("Pilar\nEscobar\nTigre");
+  await expect(page.getByRole("dialog")).toContainText("6 combinaciones en total");
+  await page.getByRole("dialog").getByRole("button", { name: "Guardar" }).click();
+  await expect(page.getByText("Búsqueda automática activada: quedan 6 combinaciones por buscar")).toBeVisible();
+  await expect(campana.getByTestId("estado-automatica")).toContainText("quedan 6 combinaciones; la próxima: «dentista en Pilar»");
+
+  // Al volver a abrir muestra lo guardado; se puede apagar
+  await campana.getByRole("button", { name: "Búsqueda automática" }).click();
+  await expect(page.getByLabel("Zonas, en orden (una por renglón)")).toHaveValue("Pilar\nEscobar\nTigre");
+  await page.getByLabel("Buscar contactos solo").uncheck();
+  await page.getByRole("dialog").getByRole("button", { name: "Guardar" }).click();
+  await expect(campana.getByTestId("estado-automatica")).toContainText("Búsqueda automática apagada");
+});

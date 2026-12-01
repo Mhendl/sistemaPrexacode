@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Download, Loader2, Pause, Play, Plus, Search, Upload } from "lucide-react";
+import { AlertTriangle, Bot, Download, Loader2, Pause, Play, Plus, Search, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
 import { PageHeader } from "@/components/shared/PageHeader";
@@ -61,6 +61,8 @@ interface CampanaApi {
   emailsEnviados: number;
   /** Si el primer email tiene varios asuntos: cómo viene cada uno */
   asuntos: { asunto: string; enviados: number; visitaron: number; registrados: number }[];
+  /** Búsqueda automática: rubros × zonas que el servidor busca solo cuando quedan pocos por escribir */
+  busquedaAuto: { activa: boolean; rubros: string[]; zonas: string[]; proximas: string[]; quedan: number; minimo: number } | null;
 }
 interface ProspectoApi {
   id: string;
@@ -295,6 +297,7 @@ function Campana({ c }: { c: CampanaApi }) {
   const [editar, setEditar] = useState(false);
   const [ver, setVer] = useState(false);
   const [buscar, setBuscar] = useState(false);
+  const [automatica, setAutomatica] = useState(false);
   const archivo = useRef<HTMLInputElement>(null);
   const [previa, setPrevia] = useState<{ filas: object[]; r: { nuevos: number; repetidos: number; excluidos: number; invalidos: number; ejemplosInvalidos: string[] } } | null>(null);
   const accion = useAccionAdmin();
@@ -325,6 +328,7 @@ function Campana({ c }: { c: CampanaApi }) {
   return (
     <Card className="gap-3 p-4 shadow-none" data-testid="campana-prospeccion">
       <BuscarDialog open={buscar} onOpenChange={setBuscar} campana={c} />
+      <AutomaticaDialog open={automatica} onOpenChange={setAutomatica} campana={c} />
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="font-semibold">
@@ -338,6 +342,9 @@ function Campana({ c }: { c: CampanaApi }) {
           <input ref={archivo} type="file" accept=".xlsx,.xls,.csv" className="sr-only" onChange={elegir} aria-label={`Importar lista a ${c.nombre}`} />
           <Button size="sm" onClick={() => setBuscar(true)}>
             <Search className="size-4" /> Buscar contactos
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => setAutomatica(true)}>
+            <Bot className="size-4" /> Búsqueda automática
           </Button>
           <Button size="sm" variant="outline" onClick={() => archivo.current?.click()}>
             <Upload className="size-4" /> Importar lista
@@ -366,6 +373,13 @@ function Campana({ c }: { c: CampanaApi }) {
           <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${c.total ? Math.round((c.contactados / c.total) * 100) : 0}%` }} />
         </div>
       </div>
+      <p className={cn("text-sm", c.busquedaAuto?.activa && !c.busquedaAuto.quedan ? "text-warning-ink font-medium" : "text-muted-foreground")} data-testid="estado-automatica">
+        {!c.busquedaAuto?.activa
+          ? "Búsqueda automática apagada: cuando se terminen los contactos, deja de mandar."
+          : c.busquedaAuto.quedan
+            ? `Búsqueda automática: cuando queden menos de ${c.busquedaAuto.minimo} por mandar, busca sola (quedan ${c.busquedaAuto.quedan} combinaciones; la próxima: «${c.busquedaAuto.proximas[0]}»).`
+            : "Búsqueda automática: ya buscó todas las zonas. Cargá zonas o rubros nuevos para que siga."}
+      </p>
       <div className="grid grid-cols-2 gap-2 text-center text-sm sm:grid-cols-3 lg:grid-cols-6">
         {[
           ["Visitaron la página", c.visitaron],
@@ -590,6 +604,74 @@ function BuscarDialog({ open, onOpenChange, campana }: { open: boolean; onOpenCh
           </Button>
           <Button onClick={buscar} disabled={!disponible || enviando || enCurso || !consultas.length || consultas.length > max}>
             {enviando && <Loader2 className="size-4 animate-spin" />} {enCurso ? "Hay una búsqueda en curso" : "Buscar"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Búsqueda automática: rubros y zonas; el servidor busca solo las combinaciones que faltan cuando quedan pocos por escribir */
+function AutomaticaDialog({ open, onOpenChange, campana }: { open: boolean; onOpenChange: (o: boolean) => void; campana: CampanaApi }) {
+  const accion = useAccionAdmin();
+  const [activa, setActiva] = useState(true);
+  const [rubros, setRubros] = useState("");
+  const [zonas, setZonas] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    const a = campana.busquedaAuto;
+    setActiva(a ? a.activa : true);
+    setRubros(a?.rubros.join("\n") ?? SUGERIDOS[campana.producto].que);
+    setZonas(a?.zonas.join("\n") ?? SUGERIDOS[campana.producto].donde);
+    // Solo al abrir
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  const lineas = (t: string) => [...new Set(t.split("\n").map((x) => x.trim()).filter(Boolean))];
+  const combinaciones = lineas(rubros).length * lineas(zonas).length;
+
+  const guardar = async () => {
+    try {
+      const r = (await accion.mutateAsync({ url: `/plataforma/prospeccion/campanas/${campana.id}/busqueda-auto`, metodo: "PUT", body: { activa, rubros: lineas(rubros), zonas: lineas(zonas) } })) as { quedan: number };
+      toast.success(activa ? `Búsqueda automática activada: quedan ${r.quedan} combinaciones por buscar` : "Búsqueda automática apagada");
+      onOpenChange(false);
+    } catch (e) {
+      toast.error(mensaje(e));
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Búsqueda automática para «{campana.nombre}»</DialogTitle>
+          <DialogDescription>
+            Cuando a la campaña le quedan menos de {campana.busquedaAuto?.minimo ?? 40} contactos por mandar, el servidor busca solo en Google las próximas 10 combinaciones de rubro y zona que todavía no se buscaron (una vez por día, sin pasar el tope de Google) y te avisa por email lo que encontró.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-4 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" className="size-4" checked={activa} onChange={(e) => setActiva(e.target.checked)} /> Buscar contactos solo
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="ba-rubros">Rubros (uno por renglón)</Label>
+              <Textarea id="ba-rubros" rows={6} value={rubros} onChange={(e) => setRubros(e.target.value)} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="ba-zonas">Zonas, en orden (una por renglón)</Label>
+              <Textarea id="ba-zonas" rows={6} value={zonas} onChange={(e) => setZonas(e.target.value)} />
+            </div>
+          </div>
+          <p className="text-muted-foreground">
+            {combinaciones} combinaciones en total; las que ya se buscaron se saltean. Va zona por zona, en el orden de la lista.
+          </p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Cancelar
+          </Button>
+          <Button onClick={guardar} disabled={accion.isPending}>
+            {accion.isPending && <Loader2 className="size-4 animate-spin" />} Guardar
           </Button>
         </DialogFooter>
       </DialogContent>
