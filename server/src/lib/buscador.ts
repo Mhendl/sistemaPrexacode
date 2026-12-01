@@ -141,7 +141,11 @@ export function rastreadorDePrueba(): Rastreador {
 const GRATUITOS = /^(gmail|hotmail|yahoo|outlook|live|icloud|fibertel|speedy|arnet)\.(com|com\.ar|ar)(\.ar)?$/i;
 const NO_ES_EMAIL = /\.(png|jpe?g|gif|webp|svg|css|js|ico)$/i;
 /** Casillas que no son para esto, y las de ejemplo que deja quien hizo la web (xyz@, miemail@, tuemail@…) */
-const EMAIL_MALO = /^(xyz|abc|miemail|mimail|tuemail|tumail|email|correo|ejemplo|nombre|usuario|you|your|name|no-?reply|noreply|mailer-daemon|postmaster|abuse|webmaster|example|test|sentry|wix|wordpress|rrhh|recursoshumanos|cv|empleo|empleos|trabajo|seleccion|busquedas?|cobranzas|legal|privacidad|privacy|soporte|support|prensa)@/i;
+const EMAIL_MALO = /^(xyz|abc|miemail|mimail|tuemail|tumail|email|correo|ejemplo|nombre|usuario|you|your|name|no-?reply|noreply|mailer-daemon|postmaster|abuse|webmaster|example|test|sentry|wix|desarrollo|developers?|dev|wordpress|rrhh|recursoshumanos|cv|empleo|empleos|trabajo|seleccion|busquedas?|cobranzas|legal|privacidad|privacy|soporte|support|prensa)@/i;
+/** Emails de otro país (un negocio de acá con correo .cl o .uy no es lo normal) */
+const DOMINIO_EXTRANJERO = /\.(cl|uy|py|bo|pe|mx|co|es|br|ve|ec)$/i;
+/** Webs que son de una plataforma (agenda de turnos, tienda online, armador de webs): el email de esa plataforma es del proveedor, no del negocio */
+const PLATAFORMA = /(^|\.)(turnito\.app|softwaredentalink\.com|dentalink\.[a-z.]+|doctoralia\.[a-z.]+|agendapro\.com|mitiendanube\.com|tiendanube\.com|empretienda\.com\.ar|jimdofree\.com|jimdosite\.com|wixsite\.com|mercadoshops\.com\.ar|blogspot\.com|wordpress\.com|negocio\.site|business\.site)$/i;
 const PREFERIDO = /^(info|contacto|consultas|hola|ventas|administracion|recepcion|turnos|estudio|odontologia)@/i;
 const REDES = /(instagram|facebook|linktr|wa\.me|whatsapp|twitter|tiktok|youtube|google)\./i;
 
@@ -180,7 +184,9 @@ export function mejorEmail(emails: string[], web: string): string | null {
   const sitio = dominioDe(web);
   const validos = emails.filter((e) => {
     const dom = e.split("@")[1] ?? "";
-    if (NO_ES_EMAIL.test(e) || EMAIL_MALO.test(e) || !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(e)) return false;
+    if (NO_ES_EMAIL.test(e) || EMAIL_MALO.test(e) || DOMINIO_EXTRANJERO.test(dom) || !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(e)) return false;
+    // En una web de plataforma solo sirve un correo gratuito (el de la plataforma es del proveedor)
+    if (sitio && PLATAFORMA.test(sitio)) return GRATUITOS.test(dom);
     // Un email de otro dominio suele ser de quien hizo la web o de un servicio (no del negocio)
     return GRATUITOS.test(dom) || (!!sitio && (dom === sitio || sitio.endsWith(`.${dom}`) || dom.endsWith(`.${sitio}`)));
   });
@@ -224,7 +230,10 @@ export async function emailDeLaWeb(r: Rastreador, web: string): Promise<string |
 
 /** Lo que no es un cliente: organismos, hospitales, obras sociales, cadenas y grandes empresas */
 const NO_CLIENTE =
-  /\b(hospital|municipal|municipalidad|universidad|facultad|fundaci[oó]n|obra social|osde|swiss medical|omint|galeno|sanatorio|c[ií]rculo|colegio|federaci[oó]n|sindicato|ministerio|gobierno|easy|sodimac|blaisten|coto|carrefour|walmart|changomas|chango m[aá]s|jumbo|diarco|makro|vital|yenny|el ateneo|c[uú]spide|musimundo|garbarino|fr[aá]vega|mercado libre)\b/i;
+  /\b(sociedad|asociaci[oó]n|escuela|posgrado|c[aá]mara|hospital|municipal|municipalidad|universidad|facultad|fundaci[oó]n|obra social|osde|swiss medical|omint|galeno|sanatorio|c[ií]rculo|colegio|federaci[oó]n|sindicato|ministerio|gobierno|easy|sodimac|blaisten|coto|carrefour|walmart|changomas|chango m[aá]s|jumbo|diarco|makro|vital|yenny|el ateneo|c[uú]spide|musimundo|garbarino|fr[aá]vega|mercado libre)\b/i;
+/** Mismo nombre de barrio en otro país (Recoleta de Santiago de Chile, …): solo negocios de Argentina */
+const DE_OTRO_PAIS = /,\s*(chile|uruguay|paraguay|bolivia|per[uú]|brasil|brazil|m[eé]xico|colombia|espa[ñn]a|spain|venezuela|ecuador|estados unidos|usa)\s*$/i;
+export const fueraDeArgentina = (direccion: string | null) => DE_OTRO_PAIS.test(direccion ?? "");
 const TIPOS_FUERA = new Set(["hospital", "university", "school", "government_office", "local_government_office", "city_hall", "embassy", "courthouse"]);
 
 /** "Consultorio Dra. Laura Pérez - Odontología" → empresa y nombre */
@@ -255,7 +264,7 @@ export async function ejecutarBusqueda(app: FastifyInstance, id: string) {
         const r = await app.rastreador.lugares(consulta, pagina);
         avance.pedidos++;
         disponibles--;
-        const candidatos = r.lugares.filter((l) => !vistos.has(l.id) && l.abierto && !NO_CLIENTE.test(l.nombre) && !TIPOS_FUERA.has(l.tipo ?? ""));
+        const candidatos = r.lugares.filter((l) => !vistos.has(l.id) && l.abierto && !NO_CLIENTE.test(l.nombre) && !TIPOS_FUERA.has(l.tipo ?? "") && !fueraDeArgentina(l.direccion));
         for (const l of r.lugares) vistos.add(l.id);
         avance.lugares += candidatos.length;
         // De a 5 webs a la vez

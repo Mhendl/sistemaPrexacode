@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prospeccionBusquedas } from "../src/db/schema.js";
-import { buscarDesdeConsola, emailsDelHtml, mejorEmail, rastreadorDePrueba } from "../src/lib/buscador.js";
+import { buscarDesdeConsola, emailsDelHtml, fueraDeArgentina, mejorEmail, rastreadorDePrueba } from "../src/lib/buscador.js";
 import { auth, crearApp, type TestApp } from "./helpers.js";
 
 let app: TestApp;
@@ -39,6 +39,16 @@ describe("buscador de contactos", () => {
     // Los de ejemplo que deja quien hizo la web, y el espacio codificado de un mailto
     expect(mejorEmail(emailsDelHtml('<a href="mailto:%20info@consultorioperez.com.ar">x</a> xyz@gmail.com miemail@gmail.com'), "https://consultorioperez.com.ar")).toBe("info@consultorioperez.com.ar");
     expect(mejorEmail(["xyz@gmail.com", "miemail@gmail.com"], "https://consultorioperez.com.ar")).toBeNull();
+    // Correos de otro país, y webs de plataformas: el email de la plataforma es del proveedor (un competidor), no del consultorio
+    expect(mejorEmail(["contacto@clinicacerroblanco.cl"], "https://clinicacerroblanco.cl")).toBeNull();
+    expect(mejorEmail(["desarrollo@turnito.app"], "https://turnito.app/mayra")).toBeNull();
+    expect(mejorEmail(["soporte@softwaredentalink.com", "clinicaconal@gmail.com"], "https://4e99.agenda.softwaredentalink.com/")).toBe("clinicaconal@gmail.com");
+    expect(mejorEmail(["ventas@mitiendanube.com", "electrok@gmail.com"], "https://electrok4.mitiendanube.com")).toBe("electrok@gmail.com");
+    expect(mejorEmail(["dev@consultorioperez.com.ar"], "https://consultorioperez.com.ar")).toBeNull();
+    // Mismo barrio en otro país (Recoleta de Santiago de Chile)
+    expect(fueraDeArgentina("Av. Recoleta 1234, Recoleta, Región Metropolitana, Chile")).toBe(true);
+    expect(fueraDeArgentina("Av. Callao 1234, C1023 Cdad. Autónoma de Buenos Aires, Argentina")).toBe(false);
+    expect(fueraDeArgentina(null)).toBe(false);
   });
 
   it("busca en Google, entra a cada web (y a Contacto), y lo encontrado entra a la campaña sin repetidos ni organismos", async () => {
